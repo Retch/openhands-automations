@@ -1,0 +1,5 @@
+object_attributes.noteable_type == 'MergeRequest' &&
+object_attributes.action == 'create' &&
+object_attributes.system == `false` &&
+type(object_attributes.note) == 'string' &&
+icontains(object_attributes.note, '@project_4321_bot_1234')
