@@ -112,9 +112,14 @@ def parse_event(envelope: object, config: Config) -> Note | None:
     if (
         payload.get("object_kind") != "note" or attrs.get("noteable_type") != "MergeRequest"
         or attrs.get("action") != "create" or attrs.get("system") is not False
-        or not isinstance(username, str) or not USERNAME.fullmatch(username)
-        or username.casefold() == config.bot_username.casefold()
     ):
+        LOG.info("Webhook ignored: expected a new, non-system merge request comment.")
+        return None
+    if not isinstance(username, str) or not USERNAME.fullmatch(username):
+        LOG.info("Webhook ignored: comment author username is missing or invalid.")
+        return None
+    if username.casefold() == config.bot_username.casefold():
+        LOG.info("Webhook ignored: comment was posted by the configured bot.")
         return None
     project_data = _object(payload.get("project"))
     project_path = project_data.get("path_with_namespace")
@@ -136,7 +141,11 @@ def parse_event(envelope: object, config: Config) -> Note | None:
     if not all(map(_positive_int, (iid, note_id, author_id))) or attrs.get("author_id") != author_id:
         LOG.info("Webhook ignored: missing or inconsistent MR, note, or author IDs.")
         return None
-    if not isinstance(text, str) or not _mentions(text, config.bot_username):
+    if not isinstance(text, str):
+        LOG.info("Webhook ignored: comment text is missing or invalid.")
+        return None
+    if not _mentions(text, config.bot_username):
+        LOG.info("Webhook ignored: comment does not mention the configured bot.")
         return None
     return Note(project, iid, note_id, author_id, text)
 
@@ -390,6 +399,7 @@ def deliver_reply(gitlab, note: Note, reply: Reply, database: Path | None = None
         if database is not None and isinstance(exc, ApiError) and exc.status in (401, 403, 429):
             reply_state(database, note, status="retry")
         raise ReplyError(reply, exc) from None
+    LOG.info("GitLab confirmed the reply to comment #%d on MR !%d.", note.note_id, note.mr_iid)
     if database is not None:
         reply_state(database, note, status="posted")
     return reply.conversation_id
@@ -403,7 +413,9 @@ def handle_note(note: Note, gitlab, agent, publisher, snapshot, *, database: Pat
     thread, position, history = find_discussion(gitlab, note)
     with snapshot(mr) as repository:
         prompt = build_prompt(gitlab, note, mr, position, history, repository_available=repository is not None)
+        LOG.info("Starting OpenHands for comment #%d on MR !%d.", note.note_id, note.mr_iid)
         conversation_id, result = agent(prompt, repository)
+    LOG.info("OpenHands returned %s for comment #%d on MR !%d.", result.kind, note.note_id, note.mr_iid)
     if result.kind == "change":
         outcome = (
             publisher(note, mr, result.patch)
@@ -790,6 +802,7 @@ def run(config: Config) -> str | None:
     note = parse_event(envelope, config)
     if note is None:
         return None
+    LOG.info("Checking GitLab for comment #%d on MR !%d (project %d).", note.note_id, note.mr_iid, note.project_id)
     agent_url = os.environ.get("AGENT_SERVER_URL", "").rstrip("/")
     if not agent_url.startswith(("http://", "https://")) or not urlsplit(agent_url).hostname:
         raise ValueError("AGENT_SERVER_URL must point to the local OpenHands Agent Server.")
@@ -814,6 +827,7 @@ def run(config: Config) -> str | None:
     if not claim_delivery(database, note):
         pending = reply_state(database, note)
         if pending:
+            LOG.info("Retrying the GitLab reply to comment #%d on MR !%d.", note.note_id, note.mr_iid)
             return deliver_reply(gitlab, note, pending, database)
         LOG.info("Webhook ignored: note %d has already been claimed.", note.note_id)
         return None
@@ -829,6 +843,7 @@ def run(config: Config) -> str | None:
 
 
 def main() -> int:
+    LOG.info("GitLab MR comment automation started.")
     try:
         config = load_config()
         conversation_id = run(config)
@@ -842,5 +857,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    output = logging.StreamHandler(sys.stdout)
+    output.addFilter(lambda record: record.levelno < logging.ERROR)
+    errors = logging.StreamHandler(sys.stderr)
+    errors.setLevel(logging.ERROR)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s", handlers=[output, errors])
     sys.exit(main())
