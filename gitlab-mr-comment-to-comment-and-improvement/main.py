@@ -1,7 +1,7 @@
 """Handle a GitLab MR comment in local OpenHands Agent Canvas."""
 
 # Edit these values in the pasted script. Keep GITLAB_TOKEN in OpenHands Secrets.
-GITLAB_API_URL = "https://gitlab.example.com/api/v4"
+GITLAB_API_URL = "https://gitlab.com/api/v4"
 ALLOWED_PROJECT_PATH = "ownername/reponame"  # Ignore webhooks from any other GitLab project.
 BOT_USERNAME = "project_4321_bot_1234"  # Without the leading @.
 
